@@ -3,9 +3,19 @@
 from Bio import SeqIO
 from Bio import SeqUtils
 
-import matplotlib.pyplot as plt
-import numpy
-import sqlite3
+# import matplotlib.pyplot as plt
+# import numpy
+# import sqlite3
+import os
+from  collections import defaultdict
+
+
+def filter_small(fasta, filtered, min_size):
+    filtered_contigs = []
+    for contig in SeqIO.parse(fasta, "fasta"):
+        if len(contig) >= min_size:
+            filtered_contigs.append(contig)
+    SeqIO.write(filtered_contigs, filtered, "fasta")
 
 
 # taxids to keep:    PVC, Chlamydiae]
@@ -44,6 +54,180 @@ def extract_lineage(cat_bat_output, output_file):
         else:
             output.write(f"{tokens[0]}\tother\n")
     output.close()
+
+
+class GFA:
+    def parse_gfa(file):
+        f = open(file, "r")
+        gfa = GFA()
+
+        line = f.readline()
+        gfa.header = []
+        gfa.segments = {}
+        gfa.links = []
+        gfa.edges_jump = defaultdict(list)
+        gfa.edges_link = defaultdict(list)
+        gfa.jumps = []
+        gfa.paths = []
+        gfa.contigs_to_nodes = defaultdict(list)
+        gfa.nodes_to_contigs = defaultdict(list)
+
+        while line:
+            if line[0] == "H":
+                gfa.header.append(line)
+            elif line[0] == "S":
+                tokens = line.split()
+                gfa.segments[int(tokens[1])] = line
+            elif line[0] == "L":
+                tokens = line.split()
+                id_1, id_2 = int(tokens[1]), int(tokens[3])
+                gfa.edges_link[id_1].append(id_2)
+                gfa.edges_link[id_2].append(id_1)
+                gfa.links.append(line)
+            elif line[0] == "J":
+                tokens = line.split()
+                id_1, id_2 = int(tokens[1]), int(tokens[3])
+                gfa.edges_jump[id_1].append(id_2)
+                gfa.edges_jump[id_2].append(id_1)
+                gfa.jumps.append(line)
+            elif line[0] == "P":
+                gfa.paths.append(line)
+                tokens = line.split()
+                split_coma = (i for i in tokens[2].split(","))
+                split_semi = (i.split(";") for i in split_coma)
+                nodes = [int(j[:-1]) for i in split_semi for j in i]
+                gfa.contigs_to_nodes[tokens[1]].extend(nodes)
+                for node in nodes:
+                    gfa.nodes_to_contigs[node].append(tokens[1])
+            line = f.readline()
+        return gfa
+
+    def get_nodes(self, node):
+        for i in self.edges_link[node]:
+            yield i
+        for i in self.edges_jump[node]:
+            yield i
+
+    def write_gfa_file(self, file):
+        f = open(file, "w")
+        for line in self.header:
+            f.write(line)
+        for key, line in self.segments.items():
+            f.write(line)
+
+        for line in self.links:
+            tokens = line.split()
+            id_1 = int(tokens[1])
+            id_2 = int(tokens[3])
+            if id_1 in self.segments and id_2 in self.segments:
+                f.write(line)
+
+        for line in self.jumps:
+            tokens = line.split()
+            id_1 = int(tokens[1])
+            id_2 = int(tokens[3])
+            if id_1 in self.segments and id_2 in self.segments:
+                f.write(line)
+
+        for line in self.paths:
+            tokens = line.split()
+            if tokens[1] in self.contigs_to_nodes:
+                f.write(line)
+        f.close()
+
+    def simplify_gfa(self, contigs):
+        new_segments = {}
+        new_contigs = defaultdict(list)
+
+        for contig in contigs:
+            segments = self.contigs_to_nodes[contig]
+            new_contigs[contig] = segments
+            for seg in segments:
+                new_segments[seg] = self.segments[seg]
+
+        self.segments = new_segments
+        self.contigs_to_nodes = new_contigs
+
+
+# returns a dict (String->String[]) mapping contig name
+# to node name (useful to interact with bandage)
+# NOTE:
+#  in the GFA file, contig names have a _1/2 suffix coding for
+#  sense/antisense strand (there may be reads from both, that need
+#  to be included in the same contig)
+def parse_gfa_file(gfa_file, strip_node_sense=False):
+    f = open(gfa_file, "r")
+    hsh_mapping = {}
+
+    line = f.readline()
+    while line and line[0]!="P":
+        line = f.readline()
+
+    # first line with path
+    while line and line[0]=="P":
+        tokens = line.split("\t")
+    
+        # ignore the _1/2 suffix (see above)
+        contig = tokens[1].strip()[:-2]
+        nodes = tokens[2].split(",")
+
+        if strip_node_sense:
+            stripped_nodes = [node[:-1] for node in nodes]
+            nodes = stripped_nodes
+
+        if contig in hsh_mapping:
+            hsh_mapping[contig].extend(nodes)
+        else:
+            hsh_mapping[contig] = nodes
+        line = f.readline()
+
+    return hsh_mapping
+
+
+def post_process(run_name):
+    all_contigs = []
+
+    SeqIO.write(all_contigs, f"{run_name}_contigs", "fasta")
+
+
+def extract_subgroups(run_name, taxo_file, gfa_file, fasta_file):
+    gfa = GFA.parse_gfa(gfa_file)
+
+    set_contigs = set()
+    for line in open(taxo_file, "r"):
+        contig, decision = (i.strip() for i in line.split("\t"))
+        if decision=="keep":
+            set_contigs.add(contig)
+
+    lst_fragments = []
+    for i in set_contigs:
+        print(i)
+    while len(set_contigs) > 0:
+        contig = set_contigs.pop()
+        to_process = list(gfa.contigs_to_nodes[contig])
+        explored = set()
+
+        while len(to_process) > 0:
+            cur_seg = to_process.pop(0)
+            explored.add(cur_seg)
+            for s in gfa.get_nodes(cur_seg):
+                if not s in explored:
+                    to_process.append(s)
+        contigs = set(j for i in explored for j in gfa.nodes_to_contigs[i])
+        for c in contigs:
+            if c in set_contigs: 
+                set_contigs.remove(c)
+        lst_fragments.append(list(contigs))
+
+    contig_dict = SeqIO.to_dict(SeqIO.parse(fasta_file, "fasta"))
+    os.mkdir(f"{run_name}_fragments")
+    for n, fragments in enumerate(lst_fragments):
+        fragment_contigs = (contig_dict[i] for i in fragments)
+        SeqIO.write(fragment_contigs, f"{run_name}_fragments/{n}.fasta", "fasta")
+
+    all_contigs = [contig for lst_contigs in lst_fragments for contig in lst_contigs]
+    gfa.simplify_gfa(contig for lst_contigs in lst_fragments for contig in lst_contigs)
+    gfa.write_gfa_file(f"{run_name}_simplified.gfa")
 
 
 # returns a list of tuples:
@@ -104,40 +288,6 @@ def merge_contigs_infos(coverage, classifications, output):
     output_file.write("\t".join(["contig name", "coverage", "length", "gc", "classification"]) + "\n")
     output_file.write("\n".join(["\t".join(i) for i in to_print]))
 
-
-# returns a dict (String->String[]) mapping contig name
-# to node name (useful to interact with bandage)
-# NOTE:
-#  in the GFA file, contig names have a _1/2 suffix coding for
-#  sense/antisense strand (there may be reads from both, that need
-#  to be included in the same contig)
-def parse_gfa_file(gfa_file, strip_node_sense=False):
-    f = open(gfa_file, "r")
-    hsh_mapping = {}
-
-    line = f.readline()
-    while line and line[0]!="P":
-        line = f.readline()
-
-    # first line with path
-    while line and line[0]=="P":
-        tokens = line.split("\t")
-    
-        # ignore the _1/2 suffix (see above)
-        contig = tokens[1].strip()[:-2]
-        nodes = tokens[2].split(",")
-
-        if strip_node_sense:
-            stripped_nodes = [node[:-1] for node in nodes]
-            nodes = stripped_nodes
-
-        if contig in hsh_mapping:
-            hsh_mapping[contig].extend(nodes)
-        else:
-            hsh_mapping[contig] = nodes
-        line = f.readline()
-
-    return hsh_mapping
 
 
 def get_fasta_from_graph(gfa_filename, node_list_filename, draft_genome_filename, output_filename):
