@@ -64,7 +64,7 @@ process bwa_map {
         tuple val(name), file(R1), file(R2), file(scaffold), file(gfa)
 
     output:
-        tuple (val(name), file(output_file), file(scaffold)) into coverage
+        tuple (val(name), file(output_file), file(scaffold))
 
     script:
     output_file = name + "_coverage"
@@ -119,7 +119,7 @@ process filter_small_contigs {
         tuple val(name), file(fasta), file(gfa)
 
     output:
-        tuple (val(name), file(filtered_fasta), file(gfa))
+        tuple (val(name), file(filtered_fasta), file(gfa), file(fasta))
 
     script:
     filtered_fasta="${name}_filtered.fasta"
@@ -133,29 +133,26 @@ process filter_small_contigs {
 
 
 process taxonomy_cat_bat {
-    // container "quay.io/biocontainers/cat:6.0.1--hdfd78af_1"
     conda "conda/cat_bat.yaml"
     cpus 20
 
     publishDir "taxonomy/${name}"
 
     input:
-        tuple val(name), file(scaffold), file(gfa)
+        tuple val(name), file(filtered_scaffold), file(gfa), file(scaffold)
 
     output:
         tuple(val(name), file("out.CAT.contig2classification.txt"), file(scaffold), file(gfa))
 
     script:
     """
-        CAT_pack contigs --no_stars -c ${scaffold} -n ${task.cpus} --index_chunks 1 \
+        CAT_pack contigs --no_stars -c ${filtered_scaffold} -n ${task.cpus} --index_chunks 1 \
             -d ${params.db_folder}/cat_bat_2023/20231120_CAT_gtdb/db \
             -t ${params.db_folder}/cat_bat_2023/20231120_CAT_gtdb/tax
-        #CAT add_names -i out.CAT.contig2classification.txt -o cat_bat_${name} -t /data/databases/cat_bat/tax/
     """
 }
 
 
-// TODO: merge with taxonomy_cat_bat
 process process_cat_bat_output {
     conda "conda/biopython.yaml"
     publishDir "results/${name}/gfa"
@@ -168,13 +165,13 @@ process process_cat_bat_output {
 
     script:
     fasta_simplified="${name}_contigs.fasta"
-    gfa_simplified="${gfa}_simplified.gfa"
+    gfa_simplified="${name}_simplified.gfa"
     """
     #!/usr/bin/env python
 
     import scripts
-    scripts.extract_lineage("$cat_bat_output", "$tsv_file" )
-    scripts.extract_subgroups("$name", "$tsv_file", "$gfa", "$fasta")
+    scripts.extract_lineage("$cat_bat_output", "lineages.lst" )
+    scripts.extract_subgroups("$name", "lineages.lst", "$gfa", "$fasta")
     
     # split scaffolds into contigs + concatenate all fragments into a single fasta with
     # a suffix to identify to which fragment contigs belong
@@ -313,6 +310,7 @@ process finalize {
     publishDir "assemblies/${name}"
 
     input:
+        tuple val(name), file(coverage_file), file(contigs_fasta)
 
     output:
         tuple (file(gfa), file(assembly), file(summary))

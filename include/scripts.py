@@ -2,11 +2,15 @@
 
 from Bio import SeqIO
 from Bio import SeqUtils
+from Bio.Seq import Seq
+from Bio.SeqRecord import SeqRecord
 
 # import matplotlib.pyplot as plt
 # import numpy
 # import sqlite3
 import os
+import re
+
 from  collections import defaultdict
 
 
@@ -184,10 +188,26 @@ def parse_gfa_file(gfa_file, strip_node_sense=False):
     return hsh_mapping
 
 
+# concatenate all fragments in a single files, with a suffix in the contig
+# name to identify the fragment and split scaffolds in contigs.
 def post_process(run_name):
     all_contigs = []
 
-    SeqIO.write(all_contigs, f"{run_name}_contigs", "fasta")
+    files = (fasta for fasta in os.listdir(f"{run_name}_fragments"))
+    for i, fasta in enumerate(files):
+        contigs = SeqIO.parse(f"{run_name}_fragments/{fasta}", "fasta")
+        for contig in contigs:
+            spl = re.split("[nN]+", str(contig.seq))
+            if len(spl) == 1:
+                contig.id = contig.id + f"_seg_{i}"
+                all_contigs.append(contig)
+                continue
+            for j, seq in enumerate(spl):
+                contig_id = contig.id + f"_contig_{j}" + f"_seg_{i}"
+                new_rec = SeqRecord(Seq(seq), id = contig_id, description=contig.id)
+                all_contigs.append(new_rec)
+
+    SeqIO.write(all_contigs, f"{run_name}_contigs.fasta", "fasta")
 
 
 def extract_subgroups(run_name, taxo_file, gfa_file, fasta_file):
@@ -200,8 +220,6 @@ def extract_subgroups(run_name, taxo_file, gfa_file, fasta_file):
             set_contigs.add(contig)
 
     lst_fragments = []
-    for i in set_contigs:
-        print(i)
     while len(set_contigs) > 0:
         contig = set_contigs.pop()
         to_process = list(gfa.contigs_to_nodes[contig])
