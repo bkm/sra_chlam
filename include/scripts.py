@@ -14,6 +14,29 @@ import re
 from  collections import defaultdict
 
 
+def finalize_report(coverage_file, contigs, report_filename):
+    segs_lengths = defaultdict(int)
+    segs_coverage = defaultdict(int)
+
+    for contig in SeqIO.parse(contigs, "fasta"):
+        tokens = contig.id.split("_")
+        assert tokens[-2]=="seg"
+        segment = int(tokens[-1])
+        segs_lengths[segment] += len(contig)
+
+    for line in open(coverage_file, "r"):
+        contig, _, cov = (i.strip() for i in line.split("\t"))
+        tokens = contig.split("_")
+        assert tokens[-2]=="seg"
+        segment = int(tokens[-1])
+        segs_coverage[segment] += int(cov)
+
+    outfile = open(report_filename, "w")
+    for segment, length in segs_lengths.items():
+        cov = segs_coverage[segment]
+        outfile.write(f"{segment}\t{length}\t{cov/length}\n")
+
+
 def filter_small(fasta, filtered, min_size):
     filtered_contigs = []
     for contig in SeqIO.parse(fasta, "fasta"):

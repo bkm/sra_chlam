@@ -1,3 +1,4 @@
+
 process sra_to_fastq {
     conda "conda/sra-tools.yaml"
 
@@ -37,7 +38,7 @@ process fastp_trimming {
 
 
 process assembly_spades {
-    container "staphb/spades:4.2.0"
+    conda "conda/spades.yaml"
     publishDir "assembly/${name}"
     cpus 40
 
@@ -76,7 +77,6 @@ process bwa_map {
 }
 
 
-
 process qualimap {
     conda "conda/qualimap.yaml"
     publishDir "qualimap/${name}"
@@ -90,24 +90,6 @@ process qualimap {
     script:
     """
         qualimap bamqc -bam alignment_sorted.bam -outfile ${name}
-    """
-}
-
-
-process assembly_quality {
-    publishDir "assembly_quality"
-
-    container "registry.hub.docker.com/staphb/quast:latest"
-
-    input:
-        tuple val(name), file(R1), file(R2), file(scaffolds) from to_assembly_quality
-        
-    output:
-        file "${name}_assembly_metrics/*"
-    
-    script:
-    """
-        quast.py -o ${name}_assembly_metrics ${scaffolds}
     """
 }
 
@@ -155,7 +137,7 @@ process taxonomy_cat_bat {
 
 process process_cat_bat_output {
     conda "conda/biopython.yaml"
-    publishDir "results/${name}/gfa"
+    publishDir "results/${name}/", mode:'copy', overwrite:true
 
     input:
         tuple val(name), file(cat_bat_output), file(fasta), file(gfa)
@@ -235,55 +217,6 @@ process filter_contigs_stats {
 }
 
 
-// separated in two to generate two CSVs for bandage node coloration:
-// - one with all the contigs from the assembler
-// - one with only the contigs that passed the filter
-process finalize_draft_genomes {
-    publishDir "$params.draft_genomes_dir"
-    container "registry.hub.docker.com/staphb/quast:latest"
-
-    input:
-        tuple val(name), file(fasta) from to_finalize_genomes
-
-    output:
-        tuple(val(name), file(finalized_genome)) into to_prokka
-        file output_csv
-        file quast_report_txt
-
-    script:
-    shortened_name=name.replace(suffix, "") // remove the suffix
-    finalized_genome="${shortened_name}_draft.fasta"
-    output_csv="${shortened_name}.csv"
-    publish_dir="${baseDir}/draft_genomes"
-    quast_report_txt="${shortened_name}_quast.txt"
-    """
-    cp ${fasta} ${finalized_genome}
-    echo "${shortened_name},${publish_dir}/${finalized_genome}" > ${output_csv}
-    quast.py -o report ${fasta}
-    cp report/report.txt ${quast_report_txt}
-    """
-}
-
-
-process collect_statistics {
-    publishDir "Statistics"
-    input:
-        file stat_files from stats.collect()
-        
-    output:
-        file all_stats
-
-    script:
-    all_stats="statistics.txt"
-    """
-    for i in "${stat_files}"
-    do
-       tail -n 1 \$i >> ${all_stats} 
-    done
-    """
-}
-
-
 process gen_bandage_csv_file {
     publishDir "${result_dir}/bandage/"
 
@@ -307,17 +240,21 @@ process gen_bandage_csv_file {
 
 process finalize {
     conda "conda/biopython.yaml"
-    publishDir "assemblies/${name}"
+    publishDir "results/${name}/", mode: 'copy', overwrite: true
 
     input:
         tuple val(name), file(coverage_file), file(contigs_fasta)
 
     output:
-        tuple (file(gfa), file(assembly), file(summary))
+        file(output_file)
 
     script:
+    output_file="${name}_report.txt"
     """
     #!/usr/bin/env python
+    import scripts
+
+    scripts.finalize_report("$coverage_file", "$contigs_fasta", "${output_file}")
     """
 }
 
